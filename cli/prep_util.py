@@ -14,7 +14,7 @@ def remove_punctuation(string):
     
                                                                
 def remove_stop_words(tokens, stopwords):                      
-    return list(filter(lambda x: x not in stopwords, tokens))  
+    return list(filter(lambda x: x not in stopwords and x != '', tokens))  
     
                                                                
 def get_stop_words():                                          
