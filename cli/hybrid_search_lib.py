@@ -148,6 +148,6 @@ class HybridSearch:
             except:
                 continue
 
-        return sorted(doc_ranks.items(), key=lambda x: x[1]['rrf'], reverse=True)[:limit*2]
+        return sorted(doc_ranks.items(), key=lambda x: x[1]['rrf'], reverse=True)[:limit*25]
 
 
