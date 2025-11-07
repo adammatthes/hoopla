@@ -112,10 +112,10 @@ class HybridSearch:
 
 
     def rrf_search(self, query, k, limit=10):
-        bm25_results = self._bm25_search(query, limit * 500)
+        bm25_results = self._bm25_search(query, limit * 1000)
         bm25_ranked = [b[0] for b in sorted(bm25_results, key=lambda x: x[1], reverse=True)]
         
-        semantic_results = self.semantic_search.search_chunks(query, limit * 500)
+        semantic_results = self.semantic_search.search_chunks(query, limit * 1000)
         semantic_ranked = [s[0] for s in sorted(semantic_results, key=lambda x: x[1], reverse=True)]
 
         doc_ranks = {}
@@ -148,6 +148,6 @@ class HybridSearch:
             except:
                 continue
 
-        return sorted(doc_ranks.items(), key=lambda x: x[1]['rrf'], reverse=True)[:limit*25]
+        return sorted(doc_ranks.items(), key=lambda x: x[1]['rrf'], reverse=True)[:limit * 5]
 
 

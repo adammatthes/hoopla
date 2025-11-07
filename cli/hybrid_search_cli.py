@@ -27,7 +27,8 @@ def main() -> None:
     rrf_search_parser.add_argument("--k", type=int, nargs='?', default=60, help="k value: a lower value gives more weight to higher ranked matches")
     rrf_search_parser.add_argument("--limit", type=int, nargs='?', default=5, help="Set limit for number of results returned")
     rrf_search_parser.add_argument("--enhance", type=str, choices=["spell", "rewrite", "expand"], help="Query enhancement method")
-    rrf_search_parser.add_argument("--rerank-method", type=str, choices=["individual", "batch", "cross_encoder"], help="Use an LLM to rerank results")
+    rrf_search_parser.add_argument("--rerank-method", type=str, dest="enhance_method", choices=["individual", "batch", "cross_encoder"], help="Use an LLM to rerank results")
+    rrf_search_parser.add_argument("--evaluate", action="store_true",  help="Have an LLM evaluate the quality of the results")
 
 
     args = parser.parse_args()
@@ -60,6 +61,9 @@ def main() -> None:
                 print(f'    BM25: {r[1]["keyword"]:.4f}, Semantic: {r[1]["semantic"]:.4f}')
                 print(hs.idx.docmap[r[0]]["description"][:100], '...')
         case "rrf-search":
+            debug_log = []
+            debug_log.append(f"ORIGINAL QUERY: {args.query}")
+
             enhanced_query = None
             if args.enhance in ['spell', 'rewrite', 'expand']:
                 prompt = {
@@ -106,6 +110,7 @@ def main() -> None:
                         )
                 
                 enhanced_query = response.text
+                debug_log.append(f"QUERY AFTER ENHANCEMENTS: {enhanced_query}")
 
 
             with open('data/movies.json', 'r') as mov_file:
@@ -114,7 +119,9 @@ def main() -> None:
             hs = HybridSearch(movies['movies'])
             results = hs.rrf_search(args.query, args.k, args.limit)
             
-            if args.enhance in ['rerank-method']:
+            debug_log.append(f"RESULTS FROM RRF SEARCH: {[r[1]['doc']['title'] for r in results]}")
+
+            if args.enhance_method:
                 load_dotenv()
                 api_key = os.environ.get("GEMINI_API_KEY")
                 client = genai.Client(api_key=api_key)
@@ -133,7 +140,7 @@ def main() -> None:
                 rerankings = []
                 
 
-                if args.rerank_method == 'batch':
+                if args.enhance_method == 'batch':
                     prompt = f'''Rank these movies by relevance to the search query.
                     Query: "{args.query}"
                     Movies:
@@ -154,6 +161,8 @@ def main() -> None:
                             if r[0] == rank:
                                 rerankings.append(r)
 
+                    
+                    debug_log.append(f"RESULTS AFTER RERANKING: {[r[1]['doc']['title'] for r in rerankings]}")
                     print("Reranking top {args.limit} results using batch method...")
                     print("Reciprocal Rank Fusion Results for '{args.query}'")
                     for i, r in enumerate(rerankings[:args.limit]):
@@ -162,8 +171,9 @@ def main() -> None:
                         print(f"    RRF Score: {r[1]['rrf']}")
                         print(f"    BM25 Rank: {r[1]['bm25']}, Semantic Rank: {r[1]['semantic']}")
                         print(f"    {r[1]['doc']['description'][:100]}...")
-                        return
-                elif args.rerank_method == 'cross_encoder':
+                    print('\n'.join(debug_log))
+                    return
+                elif args.enhance_method == 'cross_encoder':
                     pairs = []
                     for r in results:
                         pairs.append([args.query, f"{r[1]['doc']['title']} - {r[1]['doc']}"])
@@ -171,6 +181,9 @@ def main() -> None:
                     scores = cross_encoder.predict(pairs)
 
                     new_result = sorted(zip(results, scores), key=lambda x: x[1], reverse=True)
+                    
+                    debug_log.append(f"RESULTS AFTER RERANKING: {[r[0][1]['doc']['title'] for r in new_result]}")
+
                     print(f"Reranking top {args.limit} results using cross_encoder method...")
                     print(f"Reciprocal Rank Fusion Results for '{args.query}':")
                     for i, r in enumerate(new_result):
@@ -179,7 +192,8 @@ def main() -> None:
                         print(f"    RRF Score: {r[0][1]['rrf']}")
                         print(f"    BM25 Rank: {r[0][1]['bm25']}, Semantic Rank: {r[0][1]['semantic']}")
                         print(f"    {r[0][1]['doc']['description'][:100]}...")
-                        return
+                    print('\n'.join(debug_log))
+                    return
                 else:
                     for i, r in enumerate(results):
                         response = client.models.generate_content(
@@ -191,7 +205,7 @@ def main() -> None:
                         time.sleep(3)
 
                     results = [r[0] for r in sorted(rerankings, key=lambda x: (x[1], x[0][1]['rrf']))]
-
+                    debug_log.append("RESULT AFTER RERANKING: {[r[1]['doc']['title'] for r in results]}")
 
 
             for i, r in enumerate(results):
@@ -217,6 +231,37 @@ def main() -> None:
 
             if enhanced_query is not None:
                 print(f"Enhanced query: ({args.enhance}): '{args.query}' -> '{enhanced_query}'")
+            
+            if args.evaluate:
+                load_dotenv()
+                api_key = os.environ.get("GEMINI_API_KEY")
+                client = genai.Client(api_key=api_key)
+
+                prompt = f'''Rate how relevant each result is to this query on a 0-3 scale:
+                    Query: "{args.query}"
+                    Results: {chr(10).join(str(r[1]["doc"]["title"] + r[1]["doc"]["description"]) for r in results)}
+                    Scale:
+                        - 3: Highly relevant
+                        - 2: Relevant
+                        - 1: Marginally relevant
+                        - 0: Not relevant
+                    Do NOT give any numbers other than 0, 1, 2, or 3.
+                    Return ONLY the scores in the same order you were given the documents. Return a valid JSON list, nothing else. For example:
+                        [2, 0, 3, 2, 0, 1]'''
+                
+                response = client.models.generate_content(
+                            model="gemini-2.0-flash-001",
+                            contents=prompt)
+
+                llm_evals = eval(response.text)
+                for i, r in enumerate(results):
+                    try:
+                        print(f'{i+1}. {r[1]["doc"]["title"]}: {llm_evals[i]}/3')
+                    except IndexError:
+                        break
+
+
+            print('\n'.join(debug_log))
         case _:
             parser.print_help()
 
